@@ -7,6 +7,11 @@
 #define VALIDITY_HEX 0xDEADBEEF
 #define PAGE_SIZE 4096
 
+// TODO: Create the free function
+// TODO: Thoroughly test the program
+// TODO: Create the realloc function
+// TODO: Make it thread-safe
+
 struct block_meta{
     size_t size;
     struct block_meta *next;
@@ -24,6 +29,10 @@ struct heap_meta{
 };
 
 struct heap_meta heap = { .size = 0, .free = 0, .blocks = 0, .head = NULL, .tail = NULL };
+
+
+// Logic of the heap is basically, it creates a big chunk, then divides the chunk to satisfy each request
+// if a request can't be satisfied, then we expand the heap from the tail and allocate what the request needs and keep the rest
 
 void heap_init(void){
     heap.head = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, 0, 0);
@@ -57,10 +66,12 @@ void *rvalloc(size_t size){
                     iterator->next->next = temp;
                     iterator->next->prev = iterator;
                     iterator->next->valid = VALIDITY_HEX;
+                    heap.blocks += 1;
                     if (temp) temp->prev = iterator->next;
                     if (iterator == heap.tail) heap.tail = iterator->next;
                 }
                 iterator->free = 0;
+                iterator->size = size;
                 heap.free -= size + sizeof(struct block_meta);
                 return (void *)(iterator + 1);
             }
@@ -71,6 +82,7 @@ void *rvalloc(size_t size){
     size_t alloc_size = ((size + (sizeof(struct block_meta) * 2) + 16 + PAGE_SIZE - 1) / PAGE_SIZE) * PAGE_SIZE;
     struct block_meta *mstart = mmap(NULL, alloc_size, PROT_WRITE | PROT_READ, MAP_ANON | MAP_PRIVATE, 0, 0);
 
+    heap.size += alloc_size;
     mstart->free = 0;
     heap.tail->next = mstart;
     mstart->prev = heap.tail;
@@ -82,6 +94,7 @@ void *rvalloc(size_t size){
     mstart->next->valid = VALIDITY_HEX;
     mstart->next->size = alloc_size - (sizeof(struct block_meta) * 2 + size);
     mstart->valid = VALIDITY_HEX;
+    mstart += 2;
     return (void *)mstart + 1;
 }
 
@@ -96,7 +109,7 @@ int main(void){
     head->next = NULL;
     head->value = 0;
     struct node *current = head;
-
+    printf("Current blocks in heap = %d\n", heap.blocks);
     for (int i = 1; i < 10; i++) {
         struct node *newNode = rvalloc(sizeof(struct node));
         newNode->value = i;
@@ -104,6 +117,7 @@ int main(void){
         current->next = newNode;
         current = current->next;
     }
+    printf("Current blocks in heap = %d\n", heap.blocks);
 
     current = head;
     while (current) {
