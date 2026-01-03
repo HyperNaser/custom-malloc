@@ -98,7 +98,7 @@ int main(void){
     struct node *current = head;
 
     for (int i = 1; i < 10; i++) {
-        struct node *newNode = malloc(sizeof(struct node));
+        struct node *newNode = rvalloc(sizeof(struct node));
         newNode->value = i;
         newNode->next = NULL;
         current->next = newNode;
