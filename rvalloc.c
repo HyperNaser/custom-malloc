@@ -1,3 +1,5 @@
+#include <bits/pthreadtypes.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -31,12 +33,14 @@ struct heap_meta{
 
 struct heap_meta heap = { .size = 0, .free = 0, .blocks = 0, .head = NULL, .tail = NULL };
 
+pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 // Logic of the heap is basically, it creates a big chunk, then divides the chunk to satisfy each request
 // if a request can't be satisfied, then we expand the heap from the tail and allocate what the request needs and keep the rest
 
 void heap_init(void){
     heap.head = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, 0, 0);
+    if (heap.head == MAP_FAILED) return;
     heap.head->free = 1;
     heap.head->size = PAGE_SIZE - sizeof(struct block_meta);
     heap.head->next = NULL;
@@ -51,7 +55,14 @@ void heap_init(void){
 void *rvalloc(size_t size){
     if (size <= 0) return NULL;
 
+    pthread_mutex_lock(&lock);
+
     if (heap.size == 0) heap_init();
+
+    if (heap.head == MAP_FAILED) {
+        pthread_mutex_unlock(&lock);
+        return NULL;
+    }
 
     size = (size + 15) & ~15; // for alignment
 
@@ -61,19 +72,29 @@ void *rvalloc(size_t size){
             if (iterator->free && iterator->size >= size){
                 if (iterator->size - size >= sizeof(struct block_meta) + 16) {
                     struct block_meta *temp = iterator->next;
-                    iterator->next = (struct block_meta*)((uint8_t*)iterator + sizeof(struct block_meta) + size);
-                    iterator->next->size = iterator->size - sizeof(struct block_meta) - size;
-                    iterator->next->free = 1;
-                    iterator->next->next = temp;
-                    iterator->next->prev = iterator;
-                    iterator->next->valid = VALIDITY_HEX;
+                    struct block_meta *new_block = (struct block_meta*)((uint8_t*)iterator + sizeof(struct block_meta) + size);
+
+                    new_block->size = iterator->size - sizeof(struct block_meta) - size;
+                    new_block->free = 1;
+                    new_block->next = temp;
+                    new_block->prev = iterator;
+                    new_block->valid = VALIDITY_HEX;
+
                     heap.blocks += 1;
-                    if (temp) temp->prev = iterator->next;
-                    if (iterator == heap.tail) heap.tail = iterator->next;
+                    if (temp) temp->prev = new_block;
+                    if (iterator == heap.tail) heap.tail = new_block;
+
+                    iterator->size = size;
+                    iterator->next = new_block;
+
+                    heap.free -= size + sizeof(struct block_meta);
+                } else {
+                    heap.free -= iterator->size;
                 }
+
                 iterator->free = 0;
-                iterator->size = size;
-                heap.free -= size + sizeof(struct block_meta);
+
+                pthread_mutex_unlock(&lock);
                 return (void *)(iterator + 1);
             }
             iterator = iterator->next;
@@ -82,6 +103,11 @@ void *rvalloc(size_t size){
 
     size_t alloc_size = ((size + (sizeof(struct block_meta) * 2) + 16 + PAGE_SIZE - 1) / PAGE_SIZE) * PAGE_SIZE;
     struct block_meta *mstart = mmap(NULL, alloc_size, PROT_WRITE | PROT_READ, MAP_ANON | MAP_PRIVATE, 0, 0);
+
+    if (mstart == MAP_FAILED) {
+        pthread_mutex_unlock(&lock);
+        return NULL;
+    }
 
     heap.size += alloc_size;
     mstart->free = 0;
@@ -98,6 +124,7 @@ void *rvalloc(size_t size){
     heap.blocks += 2;
     mstart->valid = VALIDITY_HEX;
     heap.tail = mstart->next;
+    pthread_mutex_unlock(&lock);
     return (void *)(mstart + 1);
 }
 
@@ -105,11 +132,16 @@ void rvfree(void *given){
     if (!given) return;
     struct block_meta* p = (struct block_meta*)((uint8_t*)given - sizeof(struct block_meta));
     if (p->valid != VALIDITY_HEX) return;
-    if (p->free) return;
+
+    pthread_mutex_lock(&lock);
+    if (p->free) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
 
     heap.free += p->size;
 
-    if (p != heap.head && p->prev->free) {
+    if (p != heap.head && p->prev->free && (uint8_t*)p->prev + sizeof(struct block_meta) + p->prev->size == (uint8_t*)p) {
         p->prev->size += p->size + sizeof(struct block_meta);
         p->prev->next = p->next;
         heap.blocks--;
@@ -122,7 +154,7 @@ void rvfree(void *given){
         p = p->prev;
     }
 
-    if (p != heap.tail && p->next->free) {
+    if (p != heap.tail && p->next->free && (uint8_t*)p + sizeof(struct block_meta) + p->size == (uint8_t*)p->next) {
         p->size += p->next->size + sizeof(struct block_meta);
         heap.free += sizeof(struct block_meta);
         heap.blocks--;
@@ -135,5 +167,6 @@ void rvfree(void *given){
     }
 
     p->free = 1;
+    pthread_mutex_unlock(&lock);
     return;
 }
