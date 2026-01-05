@@ -7,10 +7,11 @@
 #define VALIDITY_HEX 0xDEADBEEF
 #define PAGE_SIZE 4096
 
-// TODO: Create the free function
 // TODO: Thoroughly test the program
 // TODO: Create the realloc function
 // TODO: Make it thread-safe
+// TODO: Reduce heap size when page sizes worth of memory is left unused
+// TODO: Holy shit, please makes this more readable
 
 struct block_meta{
     size_t size;
@@ -61,7 +62,7 @@ void *rvalloc(size_t size){
                 if (iterator->size - size >= sizeof(struct block_meta) + 16) {
                     struct block_meta *temp = iterator->next;
                     iterator->next = (struct block_meta*)((uint8_t*)iterator + sizeof(struct block_meta) + size);
-                    iterator->next->size = iterator->size - size;
+                    iterator->next->size = iterator->size - sizeof(struct block_meta) - size;
                     iterator->next->free = 1;
                     iterator->next->next = temp;
                     iterator->next->prev = iterator;
@@ -86,43 +87,53 @@ void *rvalloc(size_t size){
     mstart->free = 0;
     heap.tail->next = mstart;
     mstart->prev = heap.tail;
-    heap.tail = mstart;
     mstart->size = size;
     mstart->next = (struct block_meta*)((uint8_t*)mstart + sizeof(struct block_meta) + size);
     mstart->next->next = NULL;
+    mstart->next->prev = mstart;
     mstart->next->free = 1;
     mstart->next->valid = VALIDITY_HEX;
     mstart->next->size = alloc_size - (sizeof(struct block_meta) * 2 + size);
+    heap.free += mstart->next->size;
+    heap.blocks += 2;
     mstart->valid = VALIDITY_HEX;
-    mstart += 2;
-    return (void *)mstart + 1;
+    heap.tail = mstart->next;
+    return (void *)(mstart + 1);
 }
 
-struct node {
-    int value;
-    struct node *next;
-};
+void rvfree(void *given){
+    if (!given) return;
+    struct block_meta* p = (struct block_meta*)((uint8_t*)given - sizeof(struct block_meta));
+    if (p->valid != VALIDITY_HEX) return;
+    if (p->free) return;
 
+    heap.free += p->size;
 
-int main(void){
-    struct node *head = rvalloc(sizeof(struct node));
-    head->next = NULL;
-    head->value = 0;
-    struct node *current = head;
-    printf("Current blocks in heap = %d\n", heap.blocks);
-    for (int i = 1; i < 10; i++) {
-        struct node *newNode = rvalloc(sizeof(struct node));
-        newNode->value = i;
-        newNode->next = NULL;
-        current->next = newNode;
-        current = current->next;
+    if (p != heap.head && p->prev->free) {
+        p->prev->size += p->size + sizeof(struct block_meta);
+        p->prev->next = p->next;
+        heap.blocks--;
+        heap.free += sizeof(struct block_meta);
+        if (p == heap.tail) {
+            heap.tail = p->prev;
+        } else {
+            p->next->prev = p->prev;
+        }
+        p = p->prev;
     }
-    printf("Current blocks in heap = %d\n", heap.blocks);
 
-    current = head;
-    while (current) {
-        printf("%d\t", current->value);
-        current = current->next;
+    if (p != heap.tail && p->next->free) {
+        p->size += p->next->size + sizeof(struct block_meta);
+        heap.free += sizeof(struct block_meta);
+        heap.blocks--;
+        if (p->next == heap.tail) {
+            heap.tail = p;
+        } else {
+            p->next->next->prev = p;
+        }
+        p->next = p->next->next;
     }
-    putchar('\n');
+
+    p->free = 1;
+    return;
 }
