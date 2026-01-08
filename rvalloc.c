@@ -1,9 +1,9 @@
-#include <bits/pthreadtypes.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 
 #define VALIDITY_HEX 0xDEADBEEF
@@ -169,4 +169,31 @@ void rvfree(void *given){
     p->free = 1;
     pthread_mutex_unlock(&lock);
     return;
+}
+
+void *revalloc(void *old_ptr, size_t size){
+    if (!old_ptr) {
+        return rvalloc(size);
+    }
+
+    if (size == 0) {
+        rvfree(old_ptr);
+        return NULL;
+    }
+
+    struct block_meta *meta = (struct block_meta*)((uint8_t*)old_ptr - sizeof(struct block_meta));
+    size_t old_size = meta->size;
+
+    size_t new_size = size < old_size ? size : old_size;
+
+    void *new_ptr = rvalloc(size);
+    if (!new_ptr) {
+        rvfree(old_ptr);
+        return NULL;
+    }
+
+    memcpy(new_ptr, old_ptr, new_size);
+    rvfree(old_ptr);
+
+    return new_ptr;
 }
